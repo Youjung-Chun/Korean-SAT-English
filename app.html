@@ -1058,11 +1058,45 @@ async function getMemberTodayCount(){
   return count||0;
 }
 
+/* ---- 계정 플랜 (user_plan 테이블) ----
+   행이 없으면 무료. daily_limit 이 null 이면 무제한.
+   renderAuth 가 로드 때 여러 번 불리므로 유저별로 캐시해 쿼리를 1회로 묶는다
+   (loadVocab 의 vocabLoadedFor 와 같은 이유). */
+let planCache = null, planPromise = null, planPromiseFor = null;
+
+async function getPlan(){
+  if(!currentUser){ planCache=null; planPromise=null; planPromiseFor=null; return null; }
+  const uid = currentUser.id;
+  if(planCache && planCache.userId === uid) return planCache;
+  if(planPromise && planPromiseFor === uid) return planPromise;
+  planPromiseFor = uid;
+  planPromise = (async () => {
+    const {data,error} = await sb.from("user_plan")
+      .select("plan,daily_limit,expires_at").eq("user_id",uid).maybeSingle();
+    if(error) console.error("플랜 조회 실패:",error);  // 실패하면 무료로 취급 — 푸는 쪽보다 거는 쪽이 안전
+    const live = data && !(data.expires_at && new Date(data.expires_at) < new Date());
+    const cache = (live && data.plan !== "free")
+      ? { userId:uid, plan:data.plan, dailyLimit: data.daily_limit == null ? Infinity : data.daily_limit }
+      : { userId:uid, plan:"free", dailyLimit: FREE_LIMIT };
+    planCache = cache; planPromise = null; planPromiseFor = null;
+    return cache;
+  })();
+  return planPromise;
+}
+
+// 오늘 쓸 수 있는 횟수 (Infinity = 무제한)
+async function myDailyLimit(){
+  const p = await getPlan();
+  return p ? p.dailyLimit : FREE_LIMIT;
+}
+
 async function checkLimit(){
   if(currentUser){
+    const lim = await myDailyLimit();
+    if(lim === Infinity) return true;           // 무제한 계정 → 통과
     const c=await getMemberTodayCount();
-    if(c>=FREE_LIMIT){
-      showErr("오늘 무료 분석 "+FREE_LIMIT+"회를 모두 사용했어요. 내일 다시 만나요!");
+    if(c>=lim){
+      showErr("오늘 무료 분석 "+lim+"회를 모두 사용했어요. 내일 다시 만나요!");
       return false;
     }
   }else{
@@ -1087,8 +1121,10 @@ async function updateUsageUI(){
   const el=document.getElementById("usageInfo");
   if(!el)return;
   if(currentUser){
+    const lim = await myDailyLimit();
+    if(lim === Infinity){ el.textContent="무제한 이용 중 ✨"; return; }
     const c=await getMemberTodayCount();
-    el.textContent="오늘 남은 분석 "+Math.max(0,FREE_LIMIT-c)+" / "+FREE_LIMIT+"회";
+    el.textContent="오늘 남은 분석 "+Math.max(0,lim-c)+" / "+lim+"회";
   }else{
     el.textContent="비회원 체험 "+Math.max(0,GUEST_LIMIT-getGuestCount())+" / "+GUEST_LIMIT+"회 · 카카오 로그인하면 하루 "+FREE_LIMIT+"회";
   }
@@ -1186,9 +1222,11 @@ sb.auth.getSession().then(({data:{session}}) => renderAuth(session?.user || null
 
 async function updateDrawerUsage(){
   if (!currentUser) return;
+  const lim = await myDailyLimit();
+  if(lim === Infinity){ drawerUsage.textContent = "무제한 이용 중 ✨"; return; }
   const c = await getMemberTodayCount();
   // 메인 화면(updateUsageUI)과 같은 "남은 횟수" 기준으로 통일
-  drawerUsage.textContent = "오늘 남은 분석 " + Math.max(0, FREE_LIMIT - c) + " / " + FREE_LIMIT + "회";
+  drawerUsage.textContent = "오늘 남은 분석 " + Math.max(0, lim - c) + " / " + lim + "회";
 }
 
 // 로그아웃/로그인 버튼 (드로어 내부)

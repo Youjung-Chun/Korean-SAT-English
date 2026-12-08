@@ -604,7 +604,11 @@ async function run(){
     const exSys="너는 수능·내신 영어 문제를 다루는 전문가야. 입력(텍스트/이미지)에서 정보를 추출해 오직 JSON 객체만 출력. 마크다운 금지. 키:\n- passage: 읽기 본문을 원문 그대로 문장 단위 문자열 배열. 각주·한국어 지시문·요약문·선지는 제외.\n- question: 한국어 지시문과 (있다면) 빈칸 포함 요약문장을 합친 문자열. 없으면 \"\".\n- choices: 선택지가 있으면 [\"① ...\"] 배열, 없으면 [].";
     const exContent=pendingImage?[{type:"image",source:{type:"base64",media_type:pendingImage.media_type,data:pendingImage.data}},{type:"text",text:"이 이미지에서 본문·문제·선지를 추출해 줘."}]:[{type:"text",text}];
     const ex=await callJSON(exContent,exSys);
-    const passage=(ex.passage||[]).filter(s=>typeof s==='string'&&s.trim());
+    // passage 가 (드물게) 배열이 아니라 문자열 등으로 와도 안전하게 문장 배열로 정규화
+    let pRaw = ex.passage;
+    if (typeof pRaw === "string") pRaw = pRaw.match(/[^.!?]+[.!?]*/g) || [pRaw];
+    else if (pRaw && !Array.isArray(pRaw) && Array.isArray(pRaw.passage)) pRaw = pRaw.passage;
+    const passage=(Array.isArray(pRaw)?pRaw:[]).filter(s=>typeof s==='string'&&s.trim());
     if(!passage.length)throw new Error("지문을 찾지 못했어요.");
 
     showResults(passage.map(en=>({en})),true);

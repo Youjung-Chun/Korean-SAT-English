@@ -30,7 +30,14 @@ module.exports = async (req, res) => {
         model: "claude-sonnet-4-6",
         max_tokens: 2000,
         system: system,
-        messages: [{ role: "user", content: content }]
+        messages: [{ role: "user", content: content }],
+        // 도구 호출을 강제 → 응답이 '항상 유효한 JSON'이 되도록 API가 보장 (파싱 에러 원천 차단)
+        tools: [{
+          name: "deliver",
+          description: "분석 결과를 전달한다. system 프롬프트가 지정한 키 구조 그대로 채운다.",
+          input_schema: { type: "object", additionalProperties: true }
+        }],
+        tool_choice: { type: "tool", name: "deliver" }
       })
     });
 
@@ -42,10 +49,16 @@ module.exports = async (req, res) => {
       return;
     }
 
-    const text = (data.content || [])
-      .filter(b => b.type === "text")
-      .map(b => b.text)
-      .join("\n");
+    // tool_use.input 은 API가 유효한 JSON으로 보장 → 그대로 문자열화해 돌려줌
+    const blocks = data.content || [];
+    const tool = blocks.find(b => b.type === "tool_use");
+    let text;
+    if (tool && tool.input != null) {
+      text = JSON.stringify(tool.input);
+    } else {
+      // 이례적으로 도구를 안 쓰면 기존 방식(텍스트)으로 폴백
+      text = blocks.filter(b => b.type === "text").map(b => b.text).join("\n");
+    }
 
     res.status(200).json({ text });
   } catch (e) {

@@ -561,7 +561,23 @@ async function callClaude(content,system){
   if(!res.ok||data.error)throw new Error(data.error||("요청 실패 ("+res.status+")"));
   return data.text;
 }
-function extractJSON(text){let t=text.trim().replace(/^```(?:json)?/i,'').replace(/```$/,'').trim();const f=t.search(/[\[{]/);if(f<0)throw new Error("형식 오류");const c=t[f]==='['?']':'}';const l=t.lastIndexOf(c);return JSON.parse(t.slice(f,l+1));}
+function extractJSON(text){
+  let t=text.trim().replace(/^```(?:json)?/i,'').replace(/```$/,'').trim();
+  const f=t.search(/[\[{]/);if(f<0)throw new Error("형식 오류");
+  const c=t[f]==='['?']':'}';const l=t.lastIndexOf(c);
+  let s=t.slice(f,l+1);
+  try{return JSON.parse(s);}
+  catch(e){ return JSON.parse(s.replace(/,\s*([}\]])/g,'$1')); } // 후행 쉼표 등 흔한 깨짐 보정
+}
+// 응답 JSON이 깨지면 모델을 한 번 더 호출해 재파싱 (일시적 형식 오류 방어)
+async function callJSON(content,system,tries){
+  tries=tries||2;let lastErr;
+  for(let i=0;i<tries;i++){
+    try{return extractJSON(await callClaude(content,system));}
+    catch(e){lastErr=e;}
+  }
+  throw lastErr;
+}
 function ctx(ex){let t="[지문]\n"+(ex.passage||[]).join(' ');if(ex.question)t+="\n\n[문제]\n"+ex.question;if(ex.choices&&ex.choices.length)t+="\n\n[선지]\n"+ex.choices.join('\n');return [{type:"text",text:t}];}
 
 /* ===== 실행 ===== */
@@ -582,7 +598,7 @@ async function run(){
   try{
     const exSys="너는 수능·내신 영어 문제를 다루는 전문가야. 입력(텍스트/이미지)에서 정보를 추출해 오직 JSON 객체만 출력. 마크다운 금지. 키:\n- passage: 읽기 본문을 원문 그대로 문장 단위 문자열 배열. 각주·한국어 지시문·요약문·선지는 제외.\n- question: 한국어 지시문과 (있다면) 빈칸 포함 요약문장을 합친 문자열. 없으면 \"\".\n- choices: 선택지가 있으면 [\"① ...\"] 배열, 없으면 [].";
     const exContent=pendingImage?[{type:"image",source:{type:"base64",media_type:pendingImage.media_type,data:pendingImage.data}},{type:"text",text:"이 이미지에서 본문·문제·선지를 추출해 줘."}]:[{type:"text",text}];
-    const ex=extractJSON(await callClaude(exContent,exSys));
+    const ex=await callJSON(exContent,exSys);
     const passage=(ex.passage||[]).filter(s=>typeof s==='string'&&s.trim());
     if(!passage.length)throw new Error("지문을 찾지 못했어요.");
 
@@ -594,10 +610,10 @@ async function run(){
     let overviewResult=null;
     const oJob=(async()=>{
       const ovSys="너는 수능·내신 영어 해설 강사야. 오직 JSON만 출력. 키: type(유형 짧게, 선택지 없으면 '독해'), theme(주제 한 문장), summary(요약 1~2문장), answer(선택지 있으면 정답 기호 예 '①', 없으면 null), answerReason(선택지 있으면 정답 이유 2~4문장, 없으면 null). 한국어.";
-      const ov=extractJSON(await callClaude(ctx(ex),ovSys));overviewResult=ov;fillExplain(ov);
+      const ov=await callJSON(ctx(ex),ovSys);overviewResult=ov;fillExplain(ov);
       if(ex.choices&&ex.choices.length){
         const chSys="너는 해설 강사야. 정답은 "+(ov.answer||"(미정)")+". 각 선택지가 왜 정답/오답인지 오직 JSON만 출력. 키 choiceAnalysis: [{label,text,correct(true/false),note(1~2문장)}]. 순서 유지. 한국어.";
-        const ch=extractJSON(await callClaude(ctx(ex),chSys));if(overviewResult)overviewResult.choiceAnalysis=ch.choiceAnalysis;fillChoices(ch);
+        const ch=await callJSON(ctx(ex),chSys);if(overviewResult)overviewResult.choiceAnalysis=ch.choiceAnalysis;fillChoices(ch);
       }
     })().catch(()=>solveError());
     await Promise.all([...sJobs,oJob]);statusBar.classList.add('hide');
@@ -612,7 +628,7 @@ async function run(){
 
 async function analyzeOne(sentence){
   const sys="너는 한국 고등학생 내신 대비를 돕는 영어 분석 전문가야. 주어진 영어 '한 문장'을 분석해 오직 JSON 객체만 출력. 마크다운 금지. 키:\n- kr: 자연스러운 한국어 해석 한 줄.\n- words: 고등 핵심 단어 [영단어,한국어뜻] 배열 3~6개(기본형). **반드시 그 단어가 문장에 나오는 순서대로** 나열해(문장 앞쪽에 나온 단어가 먼저). 중요도순 아님.\n- grammar: 어법 포인트(시험에 나올 변형 지점 위주) — 여러 개면 배열, 하나면 문자열. 영어 덩어리는 <code>...</code>로. 각 포인트는 짧게(1문장). **반드시 그 포인트가 걸린 부분이 문장에 나오는 순서대로** 나열해(문장 앞쪽 것이 먼저).\n- explain: 쉬운 설명 — 중학생·초등학생도 이해할 수 있게 반말로 친근하게 풀어 설명(2~4문장). 학생이 공감할 만한 비유·예시를 적극 활용해(예: 학원, 유튜브, 시험, 전교 등수, 게임 등). 문법·직역이 아니라 ‘이 문장이 진짜 하는 말’을 알려줘. 앞뒤 문맥 흐름(예: ‘여기서 진짜 질문이 나와’, ‘마무리 문장이야’)도 짚어주면 좋음. 어투 예시: ~야, ~지, ~거야, ~잖아. 딱딱한 존댓말·학술 용어 금지. 모든 설명은 한국어.";
-  return extractJSON(await callClaude([{type:"text",text:sentence}],sys));
+  return await callJSON([{type:"text",text:sentence}],sys);
 }
 
 /* ===== 렌더 ===== */
